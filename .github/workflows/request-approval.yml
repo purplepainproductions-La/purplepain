@@ -1,0 +1,54 @@
+# Every push to the draft branch opens (or refreshes) one pull request into main,
+# with a live preview link, so Blanflin only has to click Approve and Merge.
+name: Request approval for draft
+
+on:
+  push:
+    branches: [draft]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  open-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open or update the draft -> main pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -e
+          ahead=$(gh api "repos/$REPO/compare/main...draft" --jq .ahead_by)
+          if [ "$ahead" = "0" ]; then
+            echo "draft has nothing that main doesn't. No request needed."
+            exit 0
+          fi
+          preview="https://raw.githack.com/$REPO/$SHA/index.html"
+          body=$(printf '%s\n' \
+            "## Preview" \
+            "Latest draft: $preview" \
+            "Always-current draft: https://raw.githack.com/$REPO/draft/index.html" \
+            "" \
+            "## Approval" \
+            "@Blanflin: open **Files changed**, click **Review changes -> Approve**, then **Merge pull request**." \
+            "" \
+            "_This request updates itself every time the draft branch changes._")
+          owner=${REPO%%/*}
+          num=$(gh api "repos/$REPO/pulls?state=open&head=$owner:draft&base=main" --jq '.[0].number // empty')
+          if [ -n "$num" ]; then
+            gh api -X PATCH "repos/$REPO/pulls/$num" -f body="$body" > /dev/null
+            echo "Updated pull request #$num" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            if ! gh api -X POST "repos/$REPO/pulls" -f title="Publish draft to the live site" \
+                 -f head=draft -f base=main -f body="$body" > /dev/null; then
+              echo "Could not open the pull request automatically. Open it with one click:" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "https://github.com/$REPO/compare/main...draft?expand=1" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "(To let this run open it next time: Settings -> Actions -> General -> allow GitHub Actions to create pull requests.)" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            echo "Opened a pull request for Blanflin" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
